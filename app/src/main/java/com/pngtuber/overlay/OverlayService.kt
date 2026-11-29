@@ -48,6 +48,7 @@ class OverlayService : Service() {
     private lateinit var lp: WindowManager.LayoutParams
     private val main = Handler(Looper.getMainLooper())
     private var view: ImageView? = null
+    private var attached = false
     private var bmp1: Bitmap? = null
     private var bmp2: Bitmap? = null
     private var aspect = 1f
@@ -91,7 +92,7 @@ class OverlayService : Service() {
         if (b1 == null || bmp2 == null) { stopAll(); return }
         aspect = b1.height.toFloat() / b1.width
 
-        if (view == null) createOverlay() else {
+        if (!attached) createOverlay() else {
             lp.height = (lp.width * aspect).toInt()
             wm.updateViewLayout(view, lp)
             view?.setImageBitmap(if (speaking) bmp2 else bmp1)
@@ -138,8 +139,9 @@ class OverlayService : Service() {
         }
         iv.setOnTouchListener(touch)
         view = iv
-        applyLock()
+        setLockFlag()          // chỉ đặt cờ, CHƯA gọi updateViewLayout vì view chưa được thêm
         wm.addView(iv, lp)
+        attached = true
     }
 
     private val touch = object : View.OnTouchListener {
@@ -168,6 +170,7 @@ class OverlayService : Service() {
     }
 
     private fun resize(f: Float) {
+        if (!attached) return
         val dm = resources.displayMetrics
         val cx = lp.x + lp.width / 2f
         val cy = lp.y + lp.height / 2f
@@ -177,14 +180,18 @@ class OverlayService : Service() {
         lp.height = (nw * aspect).toInt()
         lp.x = (cx - lp.width / 2f).toInt()
         lp.y = (cy - lp.height / 2f).toInt()
-        view?.let { wm.updateViewLayout(it, lp) }
+        wm.updateViewLayout(view, lp)
+    }
+
+    private fun setLockFlag() {
+        lp.flags = if (locked) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
     }
 
     // Khóa: không kéo/phóng được, cảm ứng xuyên qua ảnh xuống ứng dụng bên dưới
     private fun applyLock() {
-        if (view == null) return
-        lp.flags = if (locked) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        if (!attached) return
+        setLockFlag()
         wm.updateViewLayout(view, lp)
     }
 
@@ -200,33 +207,43 @@ class OverlayService : Service() {
         if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return }
         running = true
         Thread {
-            val buf = ShortArray(1024)
-            var last = 0L
-            rec.startRecording()
-            while (running) {
-                val n = rec.read(buf, 0, buf.size)
-                if (n < 0) break
-                if (n == 0) continue
-                var sum = 0.0
-                for (i in 0 until n) { val v = buf[i] / 32768.0; sum += v * v }
-                val now = SystemClock.uptimeMillis()
-                if (Math.sqrt(sum / n) > THRESHOLD) last = now
-                val sp = now - last < HOLD_MS
-                if (sp != speaking) {
-                    speaking = sp
-                    main.post { view?.setImageBitmap(if (sp) bmp2 else bmp1) }
+            try {
+                val buf = ShortArray(1024)
+                var last = 0L
+                rec.startRecording()
+                while (running) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    var sum = 0.0
+                    for (i in 0 until n) { val v = buf[i] / 32768.0; sum += v * v }
+                    val now = SystemClock.uptimeMillis()
+                    if (Math.sqrt(sum / n) > THRESHOLD) last = now
+                    val sp = now - last < HOLD_MS
+                    if (sp != speaking) {
+                        speaking = sp
+                        main.post { view?.setImageBitmap(if (sp) bmp2 else bmp1) }
+                    }
                 }
+                rec.stop()
+            } catch (e: Exception) {
+                // lỗi micro thì bỏ qua, không làm sập app
+            } finally {
+                rec.release()
+                running = false
             }
-            try { rec.stop() } catch (_: Exception) {}
-            rec.release()
-            running = false
         }.start()
+    }
+
+    private fun removeOverlay() {
+        if (attached) { try { wm.removeView(view) } catch (e: Exception) {} }
+        attached = false
+        view = null
     }
 
     private fun stopAll() {
         running = false
-        view?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-        view = null
+        removeOverlay()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         sendBroadcast(Intent(ACTION_QUIT).setPackage(packageName)) // đóng luôn màn hình app
@@ -234,8 +251,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         running = false
-        view?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-        view = null
+        removeOverlay()
         super.onDestroy()
     }
 }
