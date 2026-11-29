@@ -1,5 +1,7 @@
 package com.pngtuber.overlay
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -27,6 +29,9 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.widget.FrameLayout
 import android.widget.ImageView
 import java.io.File
 
@@ -41,17 +46,25 @@ class OverlayService : Service() {
         private const val NID = 1
         private const val THRESHOLD = 0.03   // ngưỡng nhận tiếng (0..1), chỉnh tại đây
         private const val HOLD_MS = 250L     // giữ ảnh 2 thêm một chút để không chớp
+        private const val SHAKE_Y_DP = 5f    // độ nảy lên xuống
+        private const val SHAKE_X_DP = 1.5f  // độ giật ngang
+        private const val SHAKE_Y_MS = 200L  // nửa nhịp nảy (số lớn = chậm hơn)
+        private const val SHAKE_X_MS = 80L   // nửa nhịp giật ngang (số lớn = chậm hơn)
+        private const val PAD_DP = 8         // chừa viền để ảnh rung không bị cắt
     }
 
     private lateinit var wm: WindowManager
     private lateinit var prefs: SharedPreferences
     private lateinit var lp: WindowManager.LayoutParams
     private val main = Handler(Looper.getMainLooper())
-    private var view: ImageView? = null
+    private var box: FrameLayout? = null
+    private var img: ImageView? = null
     private var attached = false
+    private var shakes: List<ObjectAnimator> = emptyList()
     private var bmp1: Bitmap? = null
     private var bmp2: Bitmap? = null
     private var aspect = 1f
+    private var pad = 0
     private var locked = false
     @Volatile private var speaking = false
     @Volatile private var running = false
@@ -63,6 +76,7 @@ class OverlayService : Service() {
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = getSharedPreferences("overlay", MODE_PRIVATE)
         locked = prefs.getBoolean("locked", false)
+        pad = (PAD_DP * resources.displayMetrics.density).toInt()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "PNGTuber", NotificationManager.IMPORTANCE_LOW))
     }
@@ -72,7 +86,6 @@ class OverlayService : Service() {
             ACTION_LOCK -> {
                 locked = !locked
                 prefs.edit().putBoolean("locked", locked).apply()
-                applyLock()
                 getSystemService(NotificationManager::class.java).notify(NID, buildNotification())
             }
             ACTION_STOP -> stopAll()
@@ -80,6 +93,8 @@ class OverlayService : Service() {
         }
         return START_NOT_STICKY
     }
+
+    private fun hFor(w: Int) = ((w - 2 * pad) * aspect).toInt() + 2 * pad
 
     private fun start() {
         val n = buildNotification()
@@ -93,9 +108,9 @@ class OverlayService : Service() {
         aspect = b1.height.toFloat() / b1.width
 
         if (!attached) createOverlay() else {
-            lp.height = (lp.width * aspect).toInt()
-            wm.updateViewLayout(view, lp)
-            view?.setImageBitmap(if (speaking) bmp2 else bmp1)
+            lp.height = hFor(lp.width)
+            wm.updateViewLayout(box, lp)
+            img?.setImageBitmap(if (speaking) bmp2 else bmp1)
         }
         startAudio()
     }
@@ -125,8 +140,13 @@ class OverlayService : Service() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setImageBitmap(bmp1)
         }
+        val fl = FrameLayout(this).apply {
+            setPadding(pad, pad, pad, pad)
+            addView(iv, FrameLayout.LayoutParams(-1, -1))
+            setOnTouchListener(touch)
+        }
         lp = WindowManager.LayoutParams(
-            w, (w * aspect).toInt(),
+            w, hFor(w),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -137,11 +157,11 @@ class OverlayService : Service() {
             x = prefs.getInt("x", (dm.widthPixels - w) / 2)
             y = prefs.getInt("y", (dm.heightPixels * 0.4f).toInt())
         }
-        iv.setOnTouchListener(touch)
-        view = iv
-        setLockFlag()          // chỉ đặt cờ, CHƯA gọi updateViewLayout vì view chưa được thêm
-        wm.addView(iv, lp)
+        img = iv
+        box = fl
+        wm.addView(fl, lp)
         attached = true
+        if (speaking) startShake()
     }
 
     private val touch = object : View.OnTouchListener {
@@ -152,7 +172,7 @@ class OverlayService : Service() {
             })
         }
         override fun onTouch(v: View, e: MotionEvent): Boolean {
-            if (locked) return false
+            if (locked) return true // khóa: không kéo, không phóng to, ảnh giữ nguyên độ đậm
             scale.onTouchEvent(e)
             if (e.pointerCount > 1) multi = true
             when (e.actionMasked) {
@@ -177,22 +197,39 @@ class OverlayService : Service() {
         val maxW = minOf(dm.widthPixels * 2.5f, 4000f / maxOf(1f, aspect))
         val nw = (lp.width * f).coerceIn(60f * dm.density, maxW)
         lp.width = nw.toInt()
-        lp.height = (nw * aspect).toInt()
+        lp.height = hFor(lp.width)
         lp.x = (cx - lp.width / 2f).toInt()
         lp.y = (cy - lp.height / 2f).toInt()
-        wm.updateViewLayout(view, lp)
+        wm.updateViewLayout(box, lp)
     }
 
-    private fun setLockFlag() {
-        lp.flags = if (locked) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+    // Rung khi nói: nảy lên xuống + giật ngang nhẹ
+    private fun startShake() {
+        val v = img ?: return
+        if (shakes.isNotEmpty()) return
+        val d = resources.displayMetrics.density
+        val up = ObjectAnimator.ofFloat(v, View.TRANSLATION_Y, 0f, -SHAKE_Y_DP * d).apply {
+            duration = SHAKE_Y_MS; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        val side = ObjectAnimator.ofFloat(v, View.TRANSLATION_X, -SHAKE_X_DP * d, SHAKE_X_DP * d).apply {
+            duration = SHAKE_X_MS; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE
+            interpolator = LinearInterpolator()
+        }
+        up.start(); side.start()
+        shakes = listOf(up, side)
     }
 
-    // Khóa: không kéo/phóng được, cảm ứng xuyên qua ảnh xuống ứng dụng bên dưới
-    private fun applyLock() {
-        if (!attached) return
-        setLockFlag()
-        wm.updateViewLayout(view, lp)
+    private fun stopShake() {
+        shakes.forEach { it.cancel() }
+        shakes = emptyList()
+        img?.translationX = 0f
+        img?.translationY = 0f
+    }
+
+    private fun showSpeaking(sp: Boolean) {
+        img?.setImageBitmap(if (sp) bmp2 else bmp1)
+        if (sp) startShake() else stopShake()
     }
 
     private fun startAudio() {
@@ -222,7 +259,7 @@ class OverlayService : Service() {
                     val sp = now - last < HOLD_MS
                     if (sp != speaking) {
                         speaking = sp
-                        main.post { view?.setImageBitmap(if (sp) bmp2 else bmp1) }
+                        main.post { showSpeaking(sp) }
                     }
                 }
                 rec.stop()
@@ -236,9 +273,11 @@ class OverlayService : Service() {
     }
 
     private fun removeOverlay() {
-        if (attached) { try { wm.removeView(view) } catch (e: Exception) {} }
+        stopShake()
+        if (attached) { try { wm.removeView(box) } catch (e: Exception) {} }
         attached = false
-        view = null
+        box = null
+        img = null
     }
 
     private fun stopAll() {
