@@ -40,6 +40,7 @@ class OverlayService : Service() {
     companion object {
         const val ACTION_START = "com.pngtuber.overlay.START"
         const val ACTION_LOCK = "com.pngtuber.overlay.LOCK"
+        const val ACTION_HIDE = "com.pngtuber.overlay.HIDE"
         const val ACTION_STOP = "com.pngtuber.overlay.STOP"
         const val ACTION_QUIT = "com.pngtuber.overlay.QUIT"
         private const val CHANNEL = "overlay"
@@ -66,6 +67,7 @@ class OverlayService : Service() {
     private var aspect = 1f
     private var pad = 0
     private var locked = false
+    private var hidden = false
     @Volatile private var speaking = false
     @Volatile private var running = false
 
@@ -76,6 +78,7 @@ class OverlayService : Service() {
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = getSharedPreferences("overlay", MODE_PRIVATE)
         locked = prefs.getBoolean("locked", false)
+        hidden = prefs.getBoolean("hidden", false)
         pad = (PAD_DP * resources.displayMetrics.density).toInt()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "PNGTuber", NotificationManager.IMPORTANCE_LOW))
@@ -86,6 +89,13 @@ class OverlayService : Service() {
             ACTION_LOCK -> {
                 locked = !locked
                 prefs.edit().putBoolean("locked", locked).apply()
+                applyState()
+                getSystemService(NotificationManager::class.java).notify(NID, buildNotification())
+            }
+            ACTION_HIDE -> {
+                hidden = !hidden
+                prefs.edit().putBoolean("hidden", hidden).apply()
+                applyState()
                 getSystemService(NotificationManager::class.java).notify(NID, buildNotification())
             }
             ACTION_STOP -> stopAll()
@@ -109,7 +119,7 @@ class OverlayService : Service() {
 
         if (!attached) createOverlay() else {
             lp.height = hFor(lp.width)
-            wm.updateViewLayout(box, lp)
+            applyState()
             img?.setImageBitmap(if (speaking) bmp2 else bmp1)
         }
         startAudio()
@@ -125,10 +135,14 @@ class OverlayService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notif)
             .setContentTitle("PNGTuber")
-            .setContentText(if (locked) "Đang khóa vị trí" else "Đang chạy")
+            .setContentText(buildString {
+                append(if (locked) "Đang khóa vị trí" else "Đang chạy")
+                if (hidden) append(" · Đang ẩn ảnh")
+            })
             .setOngoing(true)
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(icon, if (locked) "Mở khóa" else "Khóa", pi(ACTION_LOCK, 1)).build())
+            .addAction(Notification.Action.Builder(icon, if (hidden) "Hiện ảnh" else "Ẩn ảnh", pi(ACTION_HIDE, 3)).build())
             .addAction(Notification.Action.Builder(icon, "Tắt", pi(ACTION_STOP, 2)).build())
             .build()
     }
@@ -159,6 +173,7 @@ class OverlayService : Service() {
         }
         img = iv
         box = fl
+        applyState()
         wm.addView(fl, lp)
         attached = true
         if (speaking) startShake()
@@ -187,6 +202,17 @@ class OverlayService : Service() {
             }
             return true
         }
+    }
+
+    // Khóa: ảnh cho chạm xuyên qua và luôn đậm (alpha 1). Ẩn: ẩn khung ảnh, service vẫn chạy.
+    private fun applyState() {
+        if (!::lp.isInitialized) return
+        lp.flags = if (locked) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                   else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        lp.alpha = 1f
+        img?.alpha = 1f
+        box?.visibility = if (hidden) View.GONE else View.VISIBLE
+        if (attached) wm.updateViewLayout(box, lp)
     }
 
     private fun resize(f: Float) {
