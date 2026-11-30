@@ -22,6 +22,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
@@ -30,6 +32,8 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -56,6 +60,12 @@ class MainActivity : Activity() {
     private lateinit var bgContainer: FrameLayout
     private lateinit var bgImage: ImageView
     private lateinit var bgTexture: TextureView
+    private lateinit var ghost: ImageView   // bản sao nhân vật nổi, chỉ hiện khi đang ẩn 2 ảnh
+    private var ghostBmp1: Bitmap? = null
+    private var ghostBmp2: Bitmap? = null
+    private var ghostSpeaking = false
+    private var shakeUp: ObjectAnimator? = null
+    private var shakeSide: ObjectAnimator? = null
 
     // Trạng thái ẩn/hiện 2 ảnh và xử lý cử chỉ giữ / chạm
     private var hidden = false
@@ -67,7 +77,8 @@ class MainActivity : Activity() {
     private var longPressFired = false
     private val longPress = Runnable {
         longPressFired = true
-        setHidden(!hidden)
+        hidden = !hidden
+        updateHidden()
     }
 
     // Video nền
@@ -83,6 +94,13 @@ class MainActivity : Activity() {
 
     private val quit = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) { finishAndRemoveTask() }
+    }
+
+    // Nhận trạng thái đang nói từ service để bản sao trong app đổi ảnh và rung theo
+    private val speakSync = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            setGhostSpeaking(i?.getBooleanExtra(OverlayService.EXTRA_SPEAKING, false) ?: false)
+        }
     }
 
     private val textureListener = object : TextureView.SurfaceTextureListener {
@@ -167,8 +185,15 @@ class MainActivity : Activity() {
             BitmapFactory.decodeFile(imgFile(n).path)?.let { iv.setImageBitmap(it) }
         }
 
+        ghost = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+        }
+
         root.addView(bgContainer, FrameLayout.LayoutParams(-1, -1))
         root.addView(halves, FrameLayout.LayoutParams(-1, -1))
+        root.addView(ghost, FrameLayout.LayoutParams(0, 0))
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeGhost() }
         root.setOnTouchListener(touch)
         setContentView(root)
         hideStatusBar()
@@ -176,8 +201,12 @@ class MainActivity : Activity() {
         val f = IntentFilter(OverlayService.ACTION_QUIT)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(quit, f, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(quit, f)
+        val sf = IntentFilter(OverlayService.ACTION_SPEAKING)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(speakSync, sf, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(speakSync, sf)
 
         loadBackground()
+        loadGhostBitmaps()
         updateHidden()
 
         if (savedInstanceState == null) startOverlay(true)
@@ -210,6 +239,8 @@ class MainActivity : Activity() {
         releasePlayer()
         handler.removeCallbacks(longPress)
         unregisterReceiver(quit)
+        unregisterReceiver(speakSync)
+        stopShake()
         super.onDestroy()
     }
 
@@ -280,6 +311,69 @@ class MainActivity : Activity() {
 
     private fun imgFile(n: Int) = File(filesDir, "img$n.png")
 
+    private fun loadGhostBitmaps() {
+        ghostBmp1 = BitmapFactory.decodeFile(imgFile(1).path)
+        ghostBmp2 = BitmapFactory.decodeFile(imgFile(2).path)
+        setGhostSpeaking(ghostSpeaking)
+        placeGhost()
+    }
+
+    private fun setGhostSpeaking(sp: Boolean) {
+        ghostSpeaking = sp
+        ghost.setImageBitmap(if (sp) ghostBmp2 else ghostBmp1)
+        if (sp && hidden) startShake() else stopShake()
+    }
+
+    // Đặt bản sao đúng vị trí và kích thước của nhân vật nổi, quy đổi theo tỉ lệ màn hình
+    private fun placeGhost() {
+        val b = ghostBmp1 ?: return
+        val rw = root.width
+        val rh = root.height
+        if (rw <= 0 || rh <= 0) return
+        val dm = resources.displayMetrics
+        val prefs = getSharedPreferences("overlay", MODE_PRIVATE)
+        val w = prefs.getInt("w", (dm.widthPixels * 0.45f).toInt())
+        val x = prefs.getInt("x", (dm.widthPixels - w) / 2)
+        val y = prefs.getInt("y", (dm.heightPixels * 0.4f).toInt())
+        val sx = rw.toFloat() / dm.widthPixels
+        val sy = rh.toFloat() / dm.heightPixels
+        val gw = (w * sx).toInt()
+        val gh = (gw * b.height / b.width.toFloat()).toInt()
+        ghost.layoutParams = FrameLayout.LayoutParams(gw, gh).apply {
+            leftMargin = (x * sx).toInt()
+            topMargin = (y * sy).toInt()
+        }
+    }
+
+    // Rung giống nhân vật nổi: nảy lên xuống + giật ngang nhẹ
+    private fun startShake() {
+        if (shakeUp != null) return
+        val d = resources.displayMetrics.density
+        shakeUp = ObjectAnimator.ofFloat(ghost, View.TRANSLATION_Y, 0f, -5f * d).apply {
+            duration = 200L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+        shakeSide = ObjectAnimator.ofFloat(ghost, View.TRANSLATION_X, -1.5f * d, 1.5f * d).apply {
+            duration = 80L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = LinearInterpolator()
+            start()
+        }
+    }
+
+    private fun stopShake() {
+        shakeUp?.cancel()
+        shakeSide?.cancel()
+        shakeUp = null
+        shakeSide = null
+        ghost.translationX = 0f
+        ghost.translationY = 0f
+    }
+
     private fun onTap(x: Float, y: Float) {
         if (hidden) {
             pickBackground()
@@ -306,21 +400,16 @@ class MainActivity : Activity() {
         startActivityForResult(i, REQ_BG)
     }
 
-    // Ẩn/hiện 2 ảnh trong app và ảnh nổi cùng lúc: lưu prefs, báo service nếu đang chạy
-    private fun setHidden(v: Boolean) {
-        hidden = v
-        getSharedPreferences("overlay", MODE_PRIVATE).edit().putBoolean("hidden", v).apply()
-        updateHidden()
-        if (OverlayService.alive) startService(
-            Intent(this, OverlayService::class.java)
-                .setAction(OverlayService.ACTION_SET_HIDDEN)
-                .putExtra(OverlayService.EXTRA_HIDDEN, v)
-        )
-    }
-
     private fun updateHidden() {
         halves.visibility = if (hidden) View.GONE else View.VISIBLE
         bgContainer.visibility = if (hidden) View.VISIBLE else View.GONE
+        ghost.visibility = if (hidden) View.VISIBLE else View.GONE
+        if (hidden) {
+            placeGhost()
+            setGhostSpeaking(ghostSpeaking)
+        } else {
+            stopShake()
+        }
         syncVideo()
     }
 
@@ -334,6 +423,7 @@ class MainActivity : Activity() {
                 val bmp = decode(uri) ?: return
                 imgFile(requestCode).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 views[requestCode]?.setImageBitmap(bmp)
+                loadGhostBitmaps()
                 startOverlay(true)
             }
             REQ_BG -> saveBackground(uri)
