@@ -25,6 +25,7 @@ import android.provider.Settings
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -75,6 +76,13 @@ class MainActivity : Activity() {
     private var downY = 0f
     private var moved = false
     private var longPressFired = false
+    private var dragGhost = false
+    private var dragStartLeft = 0f
+    private var dragStartTop = 0f
+    // Vị trí và kích thước bản sao trong app, theo tỉ lệ khung app (độc lập với nhân vật nổi)
+    private var gx = 0f
+    private var gy = 0.4f
+    private var gw = 0.45f
     private val longPress = Runnable {
         longPressFired = true
         hidden = !hidden
@@ -124,14 +132,21 @@ class MainActivity : Activity() {
         override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
     }
 
-    // Một listener duy nhất cho cả màn hình: giữ để ẩn/hiện, chạm để chọn ảnh hoặc nền
+    // Một listener duy nhất cho cả màn hình: giữ để ẩn/hiện, chạm để chọn ảnh hoặc nền.
+    // Khi đang ẩn 2 ảnh: kéo và hai ngón phóng to/thu nhỏ bản sao nhân vật trong app.
     private val touch = View.OnTouchListener { _, e ->
+        if (hidden) scaleDetector.onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x
                 downY = e.y
                 moved = false
                 longPressFired = false
+                dragGhost = hidden && ghostContains(e.x, e.y)
+                if (dragGhost) {
+                    dragStartLeft = gx * root.width
+                    dragStartTop = gy * root.height
+                }
                 handler.postDelayed(longPress, LONG_PRESS_MS)
             }
             MotionEvent.ACTION_MOVE -> {
@@ -139,14 +154,32 @@ class MainActivity : Activity() {
                     moved = true
                     handler.removeCallbacks(longPress)
                 }
+                if (moved && dragGhost && e.pointerCount == 1) {
+                    gx = (dragStartLeft + (e.x - downX)) / root.width
+                    gy = (dragStartTop + (e.y - downY)) / root.height
+                    placeGhost()
+                }
             }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(longPress)
                 if (!moved && !longPressFired) onTap(e.x, e.y)
+                if (dragGhost && moved) saveGhostPos()
             }
             MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(longPress)
         }
         true
+    }
+
+    private val scaleDetector by lazy {
+        ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: ScaleGestureDetector): Boolean {
+                moved = true
+                handler.removeCallbacks(longPress)
+                resizeGhost(d.scaleFactor)
+                return true
+            }
+            override fun onScaleEnd(d: ScaleGestureDetector) = saveGhostPos()
+        })
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -206,6 +239,7 @@ class MainActivity : Activity() {
         else registerReceiver(speakSync, sf)
 
         loadBackground()
+        loadGhostPos()
         loadGhostBitmaps()
         updateHidden()
 
@@ -324,25 +358,52 @@ class MainActivity : Activity() {
         if (sp && hidden) startShake() else stopShake()
     }
 
-    // Đặt bản sao đúng vị trí và kích thước của nhân vật nổi, quy đổi theo tỉ lệ màn hình
+    private fun loadGhostPos() {
+        val p = getSharedPreferences("ghost", MODE_PRIVATE)
+        gw = p.getFloat("gw", 0.45f)
+        gx = p.getFloat("gx", (1f - gw) / 2f)
+        gy = p.getFloat("gy", 0.4f)
+    }
+
+    private fun saveGhostPos() {
+        getSharedPreferences("ghost", MODE_PRIVATE).edit()
+            .putFloat("gx", gx).putFloat("gy", gy).putFloat("gw", gw).apply()
+    }
+
+    // Đặt bản sao theo vị trí và kích thước riêng của nó trong app
     private fun placeGhost() {
         val b = ghostBmp1 ?: return
         val rw = root.width
         val rh = root.height
         if (rw <= 0 || rh <= 0) return
-        val dm = resources.displayMetrics
-        val prefs = getSharedPreferences("overlay", MODE_PRIVATE)
-        val w = prefs.getInt("w", (dm.widthPixels * 0.45f).toInt())
-        val x = prefs.getInt("x", (dm.widthPixels - w) / 2)
-        val y = prefs.getInt("y", (dm.heightPixels * 0.4f).toInt())
-        val sx = rw.toFloat() / dm.widthPixels
-        val sy = rh.toFloat() / dm.heightPixels
-        val gw = (w * sx).toInt()
-        val gh = (gw * b.height / b.width.toFloat()).toInt()
-        ghost.layoutParams = FrameLayout.LayoutParams(gw, gh).apply {
-            leftMargin = (x * sx).toInt()
-            topMargin = (y * sy).toInt()
+        val w = (gw * rw).toInt()
+        val h = (w * b.height / b.width.toFloat()).toInt()
+        ghost.layoutParams = FrameLayout.LayoutParams(w, h).apply {
+            leftMargin = (gx * rw).toInt()
+            topMargin = (gy * rh).toInt()
         }
+    }
+
+    private fun ghostContains(x: Float, y: Float): Boolean =
+        ghost.visibility == View.VISIBLE && x >= ghost.left && x <= ghost.right && y >= ghost.top && y <= ghost.bottom
+
+    // Phóng to/thu nhỏ bản sao, giữ nguyên tâm
+    private fun resizeGhost(f: Float) {
+        val rw = root.width.toFloat()
+        val rh = root.height.toFloat()
+        val b = ghostBmp1 ?: return
+        if (rw <= 0f || rh <= 0f) return
+        val aspect = b.height / b.width.toFloat()
+        val wPx = gw * rw
+        val hPx = wPx * aspect
+        val cx = gx * rw + wPx / 2f
+        val cy = gy * rh + hPx / 2f
+        val nw = (wPx * f).coerceIn(60f * resources.displayMetrics.density, rw * 2.5f)
+        val nh = nw * aspect
+        gw = nw / rw
+        gx = (cx - nw / 2f) / rw
+        gy = (cy - nh / 2f) / rh
+        placeGhost()
     }
 
     // Rung giống nhân vật nổi: nảy lên xuống + giật ngang nhẹ
