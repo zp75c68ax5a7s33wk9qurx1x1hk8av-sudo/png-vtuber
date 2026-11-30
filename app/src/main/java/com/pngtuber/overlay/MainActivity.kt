@@ -2,7 +2,10 @@ package com.pngtuber.overlay
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -28,6 +31,8 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import java.io.File
@@ -41,6 +46,8 @@ class MainActivity : Activity() {
         private const val REQ_BG = 3
         private const val LONG_PRESS_MS = 600L
         private const val KEY_HIDDEN = "hidden"
+        private const val CRASH_FILE = "crash.txt"
+        private var crashHookInstalled = false
     }
 
     private val views = arrayOfNulls<ImageView>(3)
@@ -71,6 +78,9 @@ class MainActivity : Activity() {
     private var videoW = 0
     private var videoH = 0
     private var bgIsVideo = false
+
+    // Đang hiện lỗi crash lần trước: không khởi tạo app
+    private var crashMode = false
 
     private val quit = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) { finishAndRemoveTask() }
@@ -124,6 +134,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (showCrashIfAny()) return
         val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         hidden = savedInstanceState?.getBoolean(KEY_HIDDEN, false) ?: false
         hideStatusBar()
@@ -180,12 +191,13 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (crashMode) return
         startOverlay(false) // chỉ tự chạy khi đã đủ quyền, không mở cài đặt lặp lại
         syncVideo()
     }
 
     override fun onPause() {
-        player?.takeIf { it.isPlaying }?.pause()
+        pausePlayer()
         super.onPause()
     }
 
@@ -195,10 +207,57 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (crashMode) { super.onDestroy(); return }
         releasePlayer()
         handler.removeCallbacks(longPress)
         unregisterReceiver(quit)
         super.onDestroy()
+    }
+
+    // Ghi lại lỗi crash vào file, để lần mở sau hiện ra cho người dùng xem
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        if (crashHookInstalled) return
+        crashHookInstalled = true
+        val dir = newBase.filesDir
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                File(dir, CRASH_FILE).writeText("Thời gian: ${java.util.Date()}\n\n" + e.stackTraceToString())
+            } catch (ex: Exception) {
+            }
+            prev?.uncaughtException(t, e)
+        }
+    }
+
+    // Có file lỗi từ lần trước thì hiện hộp thoại và dừng khởi tạo
+    private fun showCrashIfAny(): Boolean {
+        val f = File(filesDir, CRASH_FILE)
+        if (!f.exists()) return false
+        crashMode = true
+        val msg = f.readText()
+        val pad = (12 * resources.displayMetrics.density).toInt()
+        val tv = TextView(this).apply {
+            text = msg
+            textSize = 11f
+            setTextIsSelectable(true)
+            setPadding(pad, pad, pad, pad)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("App đã crash lần trước")
+            .setView(ScrollView(this).apply { addView(tv) })
+            .setPositiveButton("Sao chép") { _, _ ->
+                (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("crash", msg))
+                finish()
+            }
+            .setNegativeButton("Xóa") { _, _ ->
+                f.delete()
+                finish()
+            }
+            .setOnCancelListener { finish() }
+            .show()
+        return true
     }
 
     // Ẩn thanh trạng thái (giờ, pin). Vẽ tràn vào vùng khuyết camera ở cạnh ngắn.
@@ -324,12 +383,25 @@ class MainActivity : Activity() {
     private fun syncVideo() {
         if (!bgIsVideo) return
         if (hidden) {
-            val p = player
-            if (p == null) openVideo()
-            else if (playerReady && !p.isPlaying) p.start()
+            if (player == null) openVideo() else startPlayer()
         } else {
-            player?.takeIf { it.isPlaying }?.pause()
+            pausePlayer()
         }
+    }
+
+    // isPlaying/start/pause ném IllegalStateException nếu player chưa sẵn sàng, nên chỉ gọi khi đã prepared
+    private fun startPlayer() {
+        if (!playerReady) return
+        try {
+            player?.takeIf { !it.isPlaying }?.start()
+        } catch (e: IllegalStateException) { }
+    }
+
+    private fun pausePlayer() {
+        if (!playerReady) return
+        try {
+            player?.takeIf { it.isPlaying }?.pause()
+        } catch (e: IllegalStateException) { }
     }
 
     private fun openVideo() {
