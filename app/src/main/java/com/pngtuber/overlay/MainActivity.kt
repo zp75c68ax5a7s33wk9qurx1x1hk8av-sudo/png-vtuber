@@ -137,7 +137,6 @@ class MainActivity : Activity() {
         if (showCrashIfAny()) return
         val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         hidden = savedInstanceState?.getBoolean(KEY_HIDDEN, false) ?: false
-        hideStatusBar()
 
         root = FrameLayout(this).apply { setBackgroundColor(0xFF111111.toInt()) }
 
@@ -173,6 +172,7 @@ class MainActivity : Activity() {
         root.addView(halves, FrameLayout.LayoutParams(-1, -1))
         root.setOnTouchListener(touch)
         setContentView(root)
+        hideStatusBar()
 
         val f = IntentFilter(OverlayService.ACTION_QUIT)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(quit, f, Context.RECEIVER_NOT_EXPORTED)
@@ -269,7 +269,7 @@ class MainActivity : Activity() {
             }
         }
         if (Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.let {
+            window.decorView.windowInsetsController?.let {
                 it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 it.hide(WindowInsets.Type.statusBars())
             }
