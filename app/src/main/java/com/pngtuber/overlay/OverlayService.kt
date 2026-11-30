@@ -41,11 +41,10 @@ class OverlayService : Service() {
         const val ACTION_START = "com.pngtuber.overlay.START"
         const val ACTION_LOCK = "com.pngtuber.overlay.LOCK"
         const val ACTION_HIDE = "com.pngtuber.overlay.HIDE"
-        const val ACTION_SET_HIDDEN = "com.pngtuber.overlay.SET_HIDDEN"
-        const val EXTRA_HIDDEN = "hidden"
-        @Volatile var alive = false   // MainActivity dùng để biết service có đang chạy không
         const val ACTION_STOP = "com.pngtuber.overlay.STOP"
         const val ACTION_QUIT = "com.pngtuber.overlay.QUIT"
+        const val ACTION_SPEAKING = "com.pngtuber.overlay.SPEAKING"
+        const val EXTRA_SPEAKING = "speaking"
         private const val CHANNEL = "overlay"
         private const val NID = 1
         private const val THRESHOLD = 0.03   // ngưỡng nhận tiếng (0..1), chỉnh tại đây
@@ -78,7 +77,6 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        alive = true
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = getSharedPreferences("overlay", MODE_PRIVATE)
         locked = prefs.getBoolean("locked", false)
@@ -98,12 +96,6 @@ class OverlayService : Service() {
             }
             ACTION_HIDE -> {
                 hidden = !hidden
-                prefs.edit().putBoolean("hidden", hidden).apply()
-                applyState()
-                getSystemService(NotificationManager::class.java).notify(NID, buildNotification())
-            }
-            ACTION_SET_HIDDEN -> {
-                hidden = intent?.getBooleanExtra(EXTRA_HIDDEN, hidden) ?: hidden
                 prefs.edit().putBoolean("hidden", hidden).apply()
                 applyState()
                 getSystemService(NotificationManager::class.java).notify(NID, buildNotification())
@@ -266,6 +258,7 @@ class OverlayService : Service() {
     private fun showSpeaking(sp: Boolean) {
         img?.setImageBitmap(if (sp) bmp2 else bmp1)
         if (sp) startShake() else stopShake()
+        sendBroadcast(Intent(ACTION_SPEAKING).setPackage(packageName).putExtra(EXTRA_SPEAKING, sp))
     }
 
     private fun startAudio() {
@@ -325,8 +318,8 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
-        alive = false
         running = false
+        sendBroadcast(Intent(ACTION_SPEAKING).setPackage(packageName).putExtra(EXTRA_SPEAKING, false))
         removeOverlay()
         super.onDestroy()
     }
