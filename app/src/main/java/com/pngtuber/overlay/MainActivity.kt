@@ -67,8 +67,7 @@ class MainActivity : Activity() {
     private var longPressFired = false
     private val longPress = Runnable {
         longPressFired = true
-        hidden = !hidden
-        updateHidden()
+        setHidden(!hidden)
     }
 
     // Video nền
@@ -305,6 +304,18 @@ class MainActivity : Activity() {
             .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
             .addCategory(Intent.CATEGORY_OPENABLE)
         startActivityForResult(i, REQ_BG)
+    }
+
+    // Ẩn/hiện 2 ảnh trong app và ảnh nổi cùng lúc: lưu prefs, báo service nếu đang chạy
+    private fun setHidden(v: Boolean) {
+        hidden = v
+        getSharedPreferences("overlay", MODE_PRIVATE).edit().putBoolean("hidden", v).apply()
+        updateHidden()
+        if (OverlayService.alive) startService(
+            Intent(this, OverlayService::class.java)
+                .setAction(OverlayService.ACTION_SET_HIDDEN)
+                .putExtra(OverlayService.EXTRA_HIDDEN, v)
+        )
     }
 
     private fun updateHidden() {
