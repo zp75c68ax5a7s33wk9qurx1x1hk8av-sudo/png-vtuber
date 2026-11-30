@@ -41,6 +41,9 @@ class OverlayService : Service() {
         const val ACTION_START = "com.pngtuber.overlay.START"
         const val ACTION_LOCK = "com.pngtuber.overlay.LOCK"
         const val ACTION_HIDE = "com.pngtuber.overlay.HIDE"
+        const val ACTION_SET_HIDDEN = "com.pngtuber.overlay.SET_HIDDEN"
+        const val EXTRA_HIDDEN = "hidden"
+        @Volatile var alive = false   // MainActivity dùng để biết service có đang chạy không
         const val ACTION_STOP = "com.pngtuber.overlay.STOP"
         const val ACTION_QUIT = "com.pngtuber.overlay.QUIT"
         private const val CHANNEL = "overlay"
@@ -75,6 +78,7 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        alive = true
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = getSharedPreferences("overlay", MODE_PRIVATE)
         locked = prefs.getBoolean("locked", false)
@@ -94,6 +98,12 @@ class OverlayService : Service() {
             }
             ACTION_HIDE -> {
                 hidden = !hidden
+                prefs.edit().putBoolean("hidden", hidden).apply()
+                applyState()
+                getSystemService(NotificationManager::class.java).notify(NID, buildNotification())
+            }
+            ACTION_SET_HIDDEN -> {
+                hidden = intent?.getBooleanExtra(EXTRA_HIDDEN, hidden) ?: hidden
                 prefs.edit().putBoolean("hidden", hidden).apply()
                 applyState()
                 getSystemService(NotificationManager::class.java).notify(NID, buildNotification())
@@ -315,6 +325,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        alive = false
         running = false
         removeOverlay()
         super.onDestroy()
