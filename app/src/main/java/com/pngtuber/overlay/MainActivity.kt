@@ -24,6 +24,9 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -123,6 +126,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         hidden = savedInstanceState?.getBoolean(KEY_HIDDEN, false) ?: false
+        hideStatusBar()
 
         root = FrameLayout(this).apply { setBackgroundColor(0xFF111111.toInt()) }
 
@@ -169,6 +173,11 @@ class MainActivity : Activity() {
         if (savedInstanceState == null) startOverlay(true)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideStatusBar() // hệ thống có thể hiện lại thanh khi chạm/vuốt
+    }
+
     override fun onResume() {
         super.onResume()
         startOverlay(false) // chỉ tự chạy khi đã đủ quyền, không mở cài đặt lặp lại
@@ -190,6 +199,25 @@ class MainActivity : Activity() {
         handler.removeCallbacks(longPress)
         unregisterReceiver(quit)
         super.onDestroy()
+    }
+
+    // Ẩn thanh trạng thái (giờ, pin). Vẽ tràn vào vùng khuyết camera ở cạnh ngắn.
+    @Suppress("DEPRECATION")
+    private fun hideStatusBar() {
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.let {
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                it.hide(WindowInsets.Type.statusBars())
+            }
+        } else {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        }
     }
 
     private fun imgFile(n: Int) = File(filesDir, "img$n.png")
